@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: campus-study-teacher
+    runtime: python
+    region: singapore
+    plan: free
+    buildCommand: python -m pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: campus-study-teacher-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: TEACHER_DEMO_PASSWORD
+        generateValue: true
+      - key: PAYMENT_MODE
+        value: demo
+databases:
+  - name: campus-study-teacher-db
+    plan: free
+    region: singapore
+    postgresMajorVersion: "16"
+    ipAllowList: []
