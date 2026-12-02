@@ -3,7 +3,7 @@ const nav = document.querySelector('#nav');
 const dialog = document.querySelector('#dialog');
 const notice = document.querySelector('#notice');
 const cat = {GENERAL:'一般座位',VIP:'VIP 座位',ROOM2:'雙人研究室',ROOM4:'四人研究室'};
-const zones = {A:'安靜自習',B:'VIP 專注',C:'雙人討論',D:'四人協作',E:'校園空間'};
+const floorZones = ['A','C','B','D'];
 const labels = {RESERVED:'有效預約',CANCELLED:'已取消',NO_SHOW:'未報到',NOT_ATTENDED:'未報到',
   WAITING:'待報到',CHECKED_IN:'已報到',CHECKED_OUT:'已離場',PAID:'已付款',FREE:'免費',
   REFUNDED:'已退點',PENDING:'待付款',TOPUP:'儲值',REFUND:'退點',BOOKING:'預約扣點'};
@@ -90,7 +90,8 @@ async function render() {
   try {
     let page;
     if(current==='spaces') {
-      const data=await api(`${endpoints.spaces}?${qs(search)}`);
+      const {date,start_time,end_time}=search;
+      const data=await api(`${endpoints.spaces}?${qs({date,start_time,end_time})}`);
       if(request!==revision)return;
       model=data;
       page=spacePage(data);
@@ -121,6 +122,7 @@ async function render() {
 }
 
 function spacePage(data) {
+  const visible = data.spaces.filter(s=>!search.category || s.category===search.category);
   return hero('找一個適合你的自習空間','校園學習中心與既有空間的即時劃位資訊。')+
     `<form class="card form" data-form="search">
       ${h('預約日期',input('date',search.date,'date','required'))}
@@ -130,27 +132,68 @@ function spacePage(data) {
       <button class="primary">查詢空位</button></form>
     <section class="stack">
       <div class="stats">
-        <div class="card stat">總容量（全校人數）<strong>${data.total_capacity}</strong></div>
-        <div class="card stat">可用容量（全校人數）<strong>${data.available_capacity}</strong></div>
+        <div class="card stat">總容量<strong>${data.total_capacity} 人</strong></div>
+        <div class="card stat">可用容量<strong>${data.available_capacity} 人</strong></div>
         <div class="card stat">可用／啟用單位<strong>${data.available_units}／${data.total_units}</strong></div>
       </div>
-      <section class="card"><h2>分區總覽</h2>
-        <div class="zones">${data.spaces.map(s=>`<button class="zone" data-cmd="jump" data-id="${s.space_id}">${s.plan_zone} · ${s.plan_zone==='E'?safe(s.name):zones[s.plan_zone]}<small>${s.available_units}／${s.total_units} 單位 · ${s.total_capacity} 人</small></button>`).join('') || '<p class="muted">沒有符合條件的空間</p>'}</div>
-      </section>
-      ${data.spaces.map(displaySpace).join('')}
+      ${overviewMap(data.spaces)}
+      ${visible.map(displaySpace).join('') || '<p class="card muted">沒有符合條件的空間。</p>'}
     </section>`;
 }
 
+function gridCells(s, drawCell) {
+  const positions = new Map(s.seats.map(t=>[`${t.row_no},${t.col_no}`,t]));
+  return Array.from({length:s.grid_rows*s.grid_cols},(_,i)=>{
+    const col = i%s.grid_cols+1;
+    const row = Math.floor(i/s.grid_cols)+1;
+    return drawCell(positions.get(`${row},${col}`),col===s.aisle_col);
+  });
+}
+
+function overviewTile(s) {
+  const cells = gridCells(s,(seat,aisle)=>{
+    const state = seat ? (seat.is_available?'available':'occupied') : (aisle?'aisle':'empty');
+    return `<span class="overview-cell ${state}"></span>`;
+  });
+  return `<button type="button" class="overview-tile" data-cmd="jump" data-id="${s.space_id}" aria-label="${safe(s.name)}，${s.available_units}／${s.total_units} 單位可用，容量 ${s.total_capacity} 人">
+    <strong>${safe(s.name)}</strong>
+    <small>${s.available_units}／${s.total_units} 單位可用 · ${s.total_capacity} 人</small>
+    <span class="overview-seats" style="--cols:${s.grid_cols}" aria-hidden="true">${cells.join('')}</span>
+  </button>`;
+}
+
+function overviewMap(spaces) {
+  if(!spaces.length) return '';
+  const centre = spaces.some(s=>floorZones.includes(s.plan_zone));
+  const campus = spaces.filter(s=>!floorZones.includes(s.plan_zone));
+  return `<section class="card campus-overview" aria-labelledby="overview-title">
+    <div class="head">
+      <h2 id="overview-title">全區自習空間地圖</h2>
+      <div class="legend"><span>可預約</span><span>不可預約</span></div>
+    </div>
+    ${centre?`<section aria-labelledby="floor-title">
+      <h3 id="floor-title">學習中心 1F 配置示意</h3>
+      <div class="overview-floor">
+        ${floorZones.map(zone=>`<div class="overview-zone"><h4>${zone} 區</h4>
+          ${spaces.filter(s=>s.plan_zone===zone).map(overviewTile).join('') || '<p class="muted">無啟用空間</p>'}
+        </div>`).join('')}
+        <span class="overview-entrance">入口</span>
+      </div>
+    </section>`:''}
+    ${campus.length?`<section aria-labelledby="campus-title">
+      <h3 id="campus-title">E 區 · 其他校園自習空間</h3>
+      <div class="overview-campus">${campus.map(overviewTile).join('')}</div>
+    </section>`:''}
+  </section>`;
+}
+
 function displaySpace(s) {
-  const positions=new Map(s.seats.map(t=>[`${t.row_no},${t.col_no}`,t]));
-  const cells=Array.from({length:s.grid_rows*s.grid_cols},(_,i)=>{
-    const c=i%s.grid_cols+1,r=Math.floor(i/s.grid_cols)+1;
-    const t=positions.get(`${r},${c}`);
-    if(t) return `<button type="button" class="cell ${t.is_available?'open':''}" data-cmd="seat" data-id="${t.seat_id}" ${t.is_available?'':'disabled'}>${safe(t.seat_code)}</button>`;
-    return `<span class="cell ${c===s.aisle_col?'aisle':''}"></span>`;
+  const cells = gridCells(s,(seat,aisle)=>{
+    if(seat) return `<button type="button" class="cell ${seat.is_available?'open':''}" data-cmd="seat" data-id="${seat.seat_id}" ${seat.is_available?'':'disabled'}>${safe(seat.seat_code)}</button>`;
+    return `<span class="cell ${aisle?'aisle':''}"></span>`;
   });
   for(let c=1;c<=s.grid_cols;c++) cells.push(`<span class="cell entrance">${c===s.entrance_col?'入口':''}</span>`);
-  return `<article id="space-${s.space_id}" class="card space">
+  return `<article id="space-${s.space_id}" class="card space" tabindex="-1">
     <div class="head"><div class="space-info"><h2>${safe(s.name)}</h2><p class="muted">${safe(s.location)} · ${cat[s.category]} · 每單位最多 ${s.capacity} 人</p></div>
     <div class="actions"><span class="price">${s.hourly_rate?s.hourly_rate+' 點／小時':'免費'}</span>
     ${action('當日時段','schedule',s.space_id)}</div></div>
@@ -272,7 +315,16 @@ async function operate(cmd,id) {
   if(cmd==='retry')return render();
   if(cmd==='logout')return logout();
   if(cmd==='close')return dialog.close();
-  if(cmd==='jump')return document.getElementById('space-'+id)?.scrollIntoView({block:'start'});
+  if(cmd==='jump'){
+    if(search.category && !document.getElementById('space-'+id)){
+      search = {...search,category:''};
+      main.innerHTML = spacePage(model);
+    }
+    const target = document.getElementById('space-'+id);
+    target?.focus({preventScroll:true});
+    target?.scrollIntoView({block:'start'});
+    return;
+  }
   if(cmd==='seat')return bookingDialog(id);
   if(cmd==='schedule'){
     const s=model.spaces.find(s=>s.space_id===id);
